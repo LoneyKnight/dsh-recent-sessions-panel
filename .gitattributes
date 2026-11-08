@@ -1,0 +1,3 @@
+# Normalize line endings for the plugin sources.
+* text=auto eol=lf
+*.svg text

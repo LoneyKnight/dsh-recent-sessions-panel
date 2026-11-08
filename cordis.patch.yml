@@ -1,0 +1,8 @@
+# Recent Sessions bundle patch.
+#
+# One Host row: the feature is entirely browser-side, so the Host half only
+# carries the bundle into the profile and loads the Client module
+# (`dsh.client` in package.json). No Host service, event, or tool is registered.
+- insert:
+    - id: recent-sessions-panel
+      name: '@local/recent-sessions-panel'
