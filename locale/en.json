@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Recent Sessions",
-    "description": "Adds a persistent, collapsible recent-sessions section to the sidebar foot, listing the conversations you interacted with most recently."
+    "description": "Adds a persistent, collapsible recent-sessions section to the sidebar foot, listing the conversations you interacted with most recently and hiding archived ones."
   }
 }

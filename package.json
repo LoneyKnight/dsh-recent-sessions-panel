@@ -1,8 +1,8 @@
 {
   "name": "@local/recent-sessions-panel",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Persistent, collapsible \"recently interacted sessions\" section in the DSH Web sidebar foot.",
+  "description": "Persistent, collapsible \"recently interacted sessions\" section in the DSH Web sidebar foot; hides archived conversations and animates the fold.",
   "license": "MIT",
   "author": "LoneyKnight (https://github.com/LoneyKnight)",
   "keywords": [

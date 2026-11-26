@@ -5,11 +5,15 @@
  * left sidebar. The seat sits in the sidebar foot's flex column above Settings,
  * so this entry renders a persistent, collapsible section that owns real
  * vertical space: expanded by default, with a header toggle that collapses it
- * (the preference survives reloads through browser storage).
+ * (the preference survives reloads through browser storage). Collapsing
+ * animates the body's height instead of unmounting it, so the section and the
+ * rows above it settle smoothly.
  *
  * Session rows come from the slot framework's root `useSessions` selector hook
  * (the Session Controller catalog), so the list follows live activity without a
- * Host call; opening a row navigates through the `uiWorkspace` Client service.
+ * Host call. The root `useWorkspaces` hook supplies the Workspace Controller's
+ * archive set, so archived conversations never take a row. Opening a row
+ * navigates through the `uiWorkspace` Client service.
  */
 window.__ModuleLoader__.load({
   id: '@local/recent-sessions-panel',
@@ -26,8 +30,24 @@ window.__ModuleLoader__.load({
     /** Browser-local collapse preference (the host's own browser behavior persists this way too). */
     const COLLAPSED_KEY = 'dsh.recent-sessions.collapsed';
 
+    /** Stable empty archive set: a selector must not mint a new array on every read. */
+    const EMPTY_IDS = [];
+
     /** Selector kept at module scope so the hook subscription is stable. */
     const SELECT_ALL = (snapshot) => snapshot;
+
+    /** Selector for the archive-set slice of the Workspace snapshot. */
+    const SELECT_ARCHIVED = (snapshot) => {
+      if (!snapshot || typeof snapshot !== 'object') return EMPTY_IDS;
+      const ids = snapshot.archivedSessionIds;
+      return Array.isArray(ids) ? ids : EMPTY_IDS;
+    };
+
+    /** Selector for the Workspace list lifecycle (the archive set arrives with its baseline). */
+    const SELECT_PHASE = (snapshot) => {
+      if (!snapshot || typeof snapshot !== 'object') return 'ready';
+      return typeof snapshot.phase === 'string' ? snapshot.phase : 'ready';
+    };
 
     /** Glyph shown before a conversation that is currently running (spins via CSS). */
     const RUNNING_BADGE = '⏳';
@@ -70,6 +90,12 @@ window.__ModuleLoader__.load({
      * Component-local stylesheet. Colors come from `--dsw-alias-*` theme tokens
      * (plus the sidebar shell's own interactive token, with a palette fallback),
      * so the section follows light and dark themes.
+     *
+     * The fold animates `grid-template-rows` between `1fr` and `0fr`: the body
+     * keeps its natural height, so no measurement or fixed max-height is
+     * needed, and the transition still runs for a list whose height changes as
+     * sessions come and go. The inner clip box keeps the collapsed content
+     * inert to pointer and layout while it is still mounted for the animation.
      */
     const STYLES = `
 .dsh-recent-section{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;align-self:stretch;border-top:1px solid var(--dsw-alias-border-l1);padding-top:4px;margin-top:2px}
@@ -79,20 +105,23 @@ window.__ModuleLoader__.load({
 .dsh-recent-head-icon{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none}
 .dsh-recent-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .dsh-recent-count{flex:none;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1}
-.dsh-recent-chevron{display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;flex:none;transition:transform .12s ease}
+.dsh-recent-chevron{display:inline-flex;align-items:center;justify-content:center;width:12px;height:12px;flex:none;transition:transform .22s cubic-bezier(.22,.61,.36,1)}
 .dsh-recent-chevron.is-collapsed{transform:rotate(-90deg)}
+.dsh-recent-fold{display:grid;flex:none;grid-template-rows:1fr;min-height:0;opacity:1;transition:grid-template-rows .22s cubic-bezier(.22,.61,.36,1),opacity .18s ease}
+.dsh-recent-fold.is-collapsed{grid-template-rows:0fr;opacity:0}
+.dsh-recent-fold-body{min-height:0;overflow:hidden}
 .dsh-recent-list{display:flex;flex-direction:column;gap:1px;min-height:0;max-height:224px;overflow-y:auto;overscroll-behavior:contain;padding:2px 0 4px}
 .dsh-recent-row{display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}
 .dsh-recent-row:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2))}
 .dsh-recent-running{flex:none;display:inline-flex;align-items:center;justify-content:center;width:14px;height:18px;font-size:12px;line-height:1;transform-origin:50% 50%;animation:dsh-recent-spin 1.1s linear infinite}
 @keyframes dsh-recent-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.dsh-recent-running{animation:none}}
 .dsh-recent-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsh-recent-time{flex:none;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1}
 .dsh-recent-empty{padding:10px 6px 12px;color:var(--dsw-alias-label-secondary);font-size:12px;text-align:center}
 .dsh-recent-rail{display:inline-flex;align-items:center;justify-content:center}
 .dsh-recent-rail-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dsh-recent-rail-btn:hover{background:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-primary)}
+@media (prefers-reduced-motion:reduce){.dsh-recent-fold{transition:none}.dsh-recent-chevron{transition:none}.dsh-recent-running{animation:none}}
 `;
 
     /** Section glyph: an original clock mark drawn with `currentColor`. */
@@ -178,17 +207,23 @@ window.__ModuleLoader__.load({
 
     /**
      * Select ordinary conversations that already started a turn, newest first.
-     * Subagent rows (`origin`, `parentId`), never-prompted blank Sessions, and
-     * rows without an identity are excluded: "recently interacted" means the
-     * user actually talked to it.
+     * Subagent rows (`origin`, `parentId`), never-prompted blank Sessions, rows
+     * without an identity, and archived Sessions are excluded: "recently
+     * interacted" means the user actually talked to it and can still open it.
+     * The archive set arrives with the Workspace baseline, so the list waits for
+     * it once instead of rendering rows it would immediately drop.
      * @param snapshot - Session catalog snapshot from the root `useSessions` hook.
+     * @param archivedIds - registry-global archived Session ids, or undefined.
+     * @param workspacePhase - Workspace list lifecycle (`pending` until its baseline).
      * @returns readiness plus the bounded recent rows.
      */
-    function recentRows(snapshot) {
+    function recentRows(snapshot, archivedIds, workspacePhase) {
       if (!snapshot || typeof snapshot !== 'object') return { ready: false, rows: [] };
       if (snapshot.phase === 'pending') return { ready: false, rows: [] };
+      if (workspacePhase === 'pending') return { ready: false, rows: [] };
       const ids = Array.isArray(snapshot.ids) ? snapshot.ids : [];
       const byId = snapshot.byId && typeof snapshot.byId === 'object' ? snapshot.byId : {};
+      const archived = new Set(Array.isArray(archivedIds) ? archivedIds : []);
       const rows = [];
       for (const id of ids) {
         const row = byId[id];
@@ -196,9 +231,11 @@ window.__ModuleLoader__.load({
         if (row.origin === 'subagent') continue;
         if (row.parentId !== undefined) continue;
         if (row.blank === true) continue;
+        const sessionId = row.id === undefined ? id : row.id;
+        if (archived.has(sessionId)) continue;
         const title = typeof row.title === 'string' && row.title.trim() !== '' ? row.title.trim() : '';
         rows.push({
-          id: row.id === undefined ? id : row.id,
+          id: sessionId,
           title,
           folder: basename(row.cwd),
           updatedAt: toEpochMs(row.updatedAt),
@@ -230,22 +267,28 @@ window.__ModuleLoader__.load({
     /**
      * Persistent recent-sessions section in the sidebar foot.
      * @param props - the seat's `wide` owner flag, the root standard
-     *   `useSessions` hook, the locale-bound `t`, and injected `openSession` /
-     *   `expandSidebar` callbacks.
-     * @returns the expanded/collapsed section, or one rail icon while the
-     *   sidebar is collapsed.
+     *   `useSessions` / `useWorkspaces` hooks, the locale-bound `t`, and
+     *   injected `openSession` / `expandSidebar` callbacks.
+     * @returns the collapsible section, or one rail icon while the sidebar is
+     *   collapsed.
      */
     function RecentSessionsSection(props) {
       const wide = props.wide === true;
       const t = typeof props.t === 'function' ? props.t : (key) => key;
       const useSessions = typeof props.useSessions === 'function' ? props.useSessions : null;
+      const useWorkspaces = typeof props.useWorkspaces === 'function' ? props.useWorkspaces : null;
       const openSession = typeof props.openSession === 'function' ? props.openSession : null;
       const expandSidebar = typeof props.expandSidebar === 'function' ? props.expandSidebar : null;
 
-      // `useSessions` exists on every root-scoped seat in this Harness build;
-      // the null guard only keeps a reduced composition rendering the toggle.
+      // Both hooks exist on every root-scoped seat in this Harness build; the
+      // null guards only keep a reduced composition rendering the section.
       const snapshot = useSessions === null ? undefined : useSessions(SELECT_ALL);
-      const derived = React.useMemo(() => recentRows(snapshot), [snapshot]);
+      const archivedIds = useWorkspaces === null ? undefined : useWorkspaces(SELECT_ARCHIVED);
+      const workspacePhase = useWorkspaces === null ? undefined : useWorkspaces(SELECT_PHASE);
+      const derived = React.useMemo(
+        () => recentRows(snapshot, archivedIds, workspacePhase),
+        [snapshot, archivedIds, workspacePhase],
+      );
 
       const [collapsed, setCollapsed] = React.useState(readCollapsed);
       const [now, setNow] = React.useState(() => Date.now());
@@ -290,6 +333,7 @@ window.__ModuleLoader__.load({
       }
 
       const listId = 'dsh-recent-sessions-list';
+      const foldClass = collapsed ? 'dsh-recent-fold is-collapsed' : 'dsh-recent-fold';
       const children = [
         h('style', { key: 'styles' }, STYLES),
         h(
@@ -313,45 +357,61 @@ window.__ModuleLoader__.load({
         ),
       ];
 
-      if (!collapsed) {
-        const body =
-          derived.rows.length === 0
-            ? [h('div', { key: 'empty', className: 'dsh-recent-empty' }, derived.ready ? t('panel.empty') : t('panel.loading'))]
-            : derived.rows.map((row) =>
-                h(
-                  'button',
-                  {
-                    key: row.id,
-                    type: 'button',
-                    className: 'dsh-recent-row',
-                    title: row.title === '' ? t('panel.untitled') : row.title,
-                    onClick: () => {
-                      if (openSession !== null) openSession(row.id);
-                    },
+      const body =
+        derived.rows.length === 0
+          ? [h('div', { key: 'empty', className: 'dsh-recent-empty' }, derived.ready ? t('panel.empty') : t('panel.loading'))]
+          : derived.rows.map((row) =>
+              h(
+                'button',
+                {
+                  key: row.id,
+                  type: 'button',
+                  className: 'dsh-recent-row',
+                  // Collapsed rows stay mounted for the height transition but
+                  // leave the tab order; the fold is also aria-hidden.
+                  tabIndex: collapsed ? -1 : undefined,
+                  title: row.title === '' ? t('panel.untitled') : row.title,
+                  onClick: () => {
+                    if (openSession !== null) openSession(row.id);
                   },
-                  row.running
-                    ? h(
-                        'span',
-                        {
-                          key: 'running',
-                          className: 'dsh-recent-running',
-                          role: 'img',
-                          'aria-label': t('state.running'),
-                          title: t('state.running'),
-                        },
-                        RUNNING_BADGE,
-                      )
-                    : null,
-                  h(
-                    'span',
-                    { key: 'label', className: 'dsh-recent-label' },
-                    row.title === '' ? row.folder || t('panel.untitled') : row.title,
-                  ),
-                  h('span', { key: 'time', className: 'dsh-recent-time' }, formatRelative(t, row.updatedAt, now)),
+                },
+                row.running
+                  ? h(
+                      'span',
+                      {
+                        key: 'running',
+                        className: 'dsh-recent-running',
+                        role: 'img',
+                        'aria-label': t('state.running'),
+                        title: t('state.running'),
+                      },
+                      RUNNING_BADGE,
+                    )
+                  : null,
+                h(
+                  'span',
+                  { key: 'label', className: 'dsh-recent-label' },
+                  row.title === '' ? row.folder || t('panel.untitled') : row.title,
                 ),
-              );
-        children.push(h('div', { key: 'list', id: listId, className: 'dsh-recent-list' }, body));
-      }
+                h('span', { key: 'time', className: 'dsh-recent-time' }, formatRelative(t, row.updatedAt, now)),
+              ),
+            );
+
+      children.push(
+        h(
+          'div',
+          {
+            key: 'fold',
+            className: foldClass,
+            'aria-hidden': collapsed ? 'true' : undefined,
+          },
+          h(
+            'div',
+            { key: 'body', className: 'dsh-recent-fold-body' },
+            h('div', { key: 'list', id: listId, className: 'dsh-recent-list' }, body),
+          ),
+        ),
+      );
 
       return h('section', { className: 'dsh-recent-section', 'aria-label': t('panel.list') }, children);
     }
